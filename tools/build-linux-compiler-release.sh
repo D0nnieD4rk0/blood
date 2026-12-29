@@ -1,8 +1,8 @@
 #!/bin/sh
 # tools/build-linux-compiler-release.sh — build, package and gate a Linux Blood compiler
-# release archive (linux-x86_64 or cross-compiled linux-arm64) from this checkout.
+# release archive (default linux-x86_64, opt-in linux-x86_64-baseline, or cross-compiled linux-arm64) from this checkout.
 #
-#   tools/build-linux-compiler-release.sh [--target linux-x86_64|linux-arm64] <seed-blood-bin> <almalinux8-sysroot> <out-dir>
+#   tools/build-linux-compiler-release.sh [--target linux-x86_64|linux-x86_64-baseline|linux-arm64] <seed-blood-bin> <almalinux8-sysroot> <out-dir>
 #
 # Runs on a Linux x86_64 host that can execute the pinned seed (or host-built) compiler. The new compiler is
 # linked against <almalinux8-sysroot> through a generated BLOOD_CC wrapper plus
@@ -13,7 +13,7 @@
 #   - validate the AlmaLinux 8 glibc 2.28 sysroot and probe the wrapper's link path;
 #   - stage the compiler bootstrap closure via tools/stage-bootstrap-ws.sh
 #     (tools/bootstrap-members.txt) and build blood.drive.main directly with the seed in Release (no --dev):
-#     LLVM -O3, x86-64-v3 (linux-x86_64) or generic (linux-arm64), no DT_RELR, BLOOD_OBJ_CACHE=0, BLOOD_JOBS (2), plus optional ThinLTO (and PGO on linux-x86_64);
+#     LLVM -O3, x86-64-v3 (linux-x86_64), x86-64 (linux-x86_64-baseline) or generic (linux-arm64), no DT_RELR, BLOOD_OBJ_CACHE=0, BLOOD_JOBS (2), plus optional ThinLTO (and PGO on x86_64);
 #   - build the sealed std-store with the new compiler (blood build --std-store);
 #   - build Release bdev.main (blood-dev) with the new compiler in a minimal workspace and separate
 #     store using the same AlmaLinux 8 sysroot wrapper, and strip it;
@@ -94,7 +94,7 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         --target)
-            [ $# -ge 2 ] || die "--target requires a value (linux-x86_64 or linux-arm64)"
+            [ $# -ge 2 ] || die "--target requires a value (linux-x86_64, linux-x86_64-baseline or linux-arm64)"
             target=$2
             shift 2
             ;;
@@ -119,11 +119,14 @@ done
     exit 2
 }
 case $target in
-    linux-x86_64)
+    linux-x86_64 | linux-x86_64-baseline)
         cross=0
         target_triple=x86_64-unknown-linux-gnu
         gcc_triple=x86_64-redhat-linux
-        blood_cpu=x86-64-v3
+        case $target in
+            linux-x86_64) blood_cpu=x86-64-v3 ;;
+            linux-x86_64-baseline) blood_cpu=x86-64 ;;
+        esac
         ;;
     linux-arm64)
         cross=1
@@ -132,7 +135,7 @@ case $target in
         blood_cpu=generic
         ;;
     *)
-        die "unsupported --target '$target' (expected linux-x86_64 or linux-arm64)"
+        die "unsupported --target '$target' (expected linux-x86_64, linux-x86_64-baseline or linux-arm64)"
         ;;
 esac
 
@@ -518,7 +521,7 @@ fi
 
 isa_obj=
 isa_lds=
-if [ "$use_lld" = 1 ] && [ "$cross" = 0 ]; then
+if [ "$use_lld" = 1 ] && [ "$blood_cpu" = x86-64-v3 ]; then
     # ld.lld ignores -z x86-64-v3 and drops GNU_PROPERTY_X86_ISA_1_NEEDED from input
     # .note.gnu.property sections. Place the note in a custom input section and map it into the
     # output .note.gnu.property via INSERT AFTER so ld.lld emits both PT_GNU_PROPERTY and PT_NOTE.
@@ -663,9 +666,11 @@ while [ $i -lt $n ]; do
   esac
   i=$((i+1))
 done
+set -- -Wl,--wrap=posix_spawn_file_actions_addchdir_np "$@"
+if [ "${BLOOD_CPU:-}" = x86-64-v3 ]; then
+  set -- -Wl,-z,x86-64-v3 "$@"
+fi
 exec "$real" --sysroot="$sysroot" --gcc-toolchain="$sysroot/usr" -fuse-ld=bfd \
-  -Wl,-z,x86-64-v3 \
-  -Wl,--wrap=posix_spawn_file_actions_addchdir_np \
   "$@" -Wl,-z,nopack-relative-relocs "$compat" -ldl -lpthread
 WRAPPER
 chmod 0755 "$wrapper"
@@ -781,7 +786,13 @@ check_probe_no_relr() {
 check_sysroot_probe_elf() {
     if [ "$cross" = 0 ]; then
         readelf -n "$work/tmp/probe" > "$work/tmp/probe.notes" 2>/dev/null || die "readelf -n failed on sysroot probe binary"
-        grep -q 'x86-64-v3' "$work/tmp/probe.notes" || die "sysroot probe binary does not declare x86-64-v3"
+        if [ "$target" = linux-x86_64 ]; then
+            grep -q 'x86-64-v3' "$work/tmp/probe.notes" || die "sysroot probe binary does not declare x86-64-v3"
+        elif grep -q 'ISA needed:.*x86-64-v[234]' "$work/tmp/probe.notes"; then
+            die "sysroot probe binary declares an ISA above x86-64 baseline"
+        elif [ "$?" -ne 1 ]; then
+            die "cannot check ISA requirements on sysroot probe binary"
+        fi
     fi
     check_probe_no_relr "$work/tmp/probe" "sysroot probe binary"
 }

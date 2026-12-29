@@ -3128,7 +3128,7 @@ if [ "${STUB_READELF_FAIL:-}" = "$1" ]; then
     exit 1
 fi
 case $1 in
-    -n) printf 'x86-64-v3\n' ;;
+    -n) [ -z "${STUB_READELF_ISA-x86-64-v3}" ] || printf '      Properties: x86 ISA needed: %s\n' "${STUB_READELF_ISA-x86-64-v3}" ;;
     -d) [ "${STUB_READELF_RELR:-0}" = 1 ] && printf ' 0x0000000000000024 (RELR)\n' ;;
     -V) ;;
 esac
@@ -3136,7 +3136,7 @@ exit 0
 EOF
 chmod +x "$blcr_dir/bin/readelf" || exit 2
 {
-    printf 'set -eu\nwork=$1\ncross=0\nkeep=0\n' &&
+    printf 'set -eu\nwork=$1\ntarget=${2:-linux-x86_64}\ncross=0\nkeep=0\n' &&
     sed -n '/^die() {$/,/^}$/p' "$blcr" &&
     sed -n '/^check_probe_no_relr() {$/,/^}$/p' "$blcr" &&
     sed -n '/^check_sysroot_probe_elf() {$/,/^}$/p' "$blcr" &&
@@ -3144,14 +3144,35 @@ chmod +x "$blcr_dir/bin/readelf" || exit 2
 } > "$blcr_dir/run.sh" || exit 2
 run_ok "build-linux-compiler-release probe ELF check accepts clean probe" \
     env PATH="$blcr_dir/bin:$PATH" sh "$blcr_dir/run.sh" "$blcr_dir/w"
-for flag in -n -d -V; do
-    _pr_rc=0
-    env PATH="$blcr_dir/bin:$PATH" STUB_READELF_FAIL="$flag" sh "$blcr_dir/run.sh" "$blcr_dir/w" >"$last_out" 2>"$last_err" || _pr_rc=$?
-    if [ "$_pr_rc" -eq 2 ] && grep -q "readelf $flag failed on sysroot probe binary" "$last_err"; then
-        pass "build-linux-compiler-release fails closed (exit 2) when readelf $flag fails"
-    else
-        bad "build-linux-compiler-release readelf $flag failure (rc=$_pr_rc, err=$(cat "$last_err"))"
-    fi
+run_ok "build-linux-compiler-release baseline probe accepts a baseline note" \
+    env PATH="$blcr_dir/bin:$PATH" STUB_READELF_ISA=x86-64-baseline \
+    sh "$blcr_dir/run.sh" "$blcr_dir/w" linux-x86_64-baseline
+run_ok "build-linux-compiler-release baseline probe accepts no ISA requirement" \
+    env PATH="$blcr_dir/bin:$PATH" STUB_READELF_ISA= \
+    sh "$blcr_dir/run.sh" "$blcr_dir/w" linux-x86_64-baseline
+_pr_rc=0
+env PATH="$blcr_dir/bin:$PATH" STUB_READELF_ISA=x86-64-v3 sh "$blcr_dir/run.sh" "$blcr_dir/w" linux-x86_64-baseline \
+    >"$last_out" 2>"$last_err" || _pr_rc=$?
+if [ "$_pr_rc" -eq 2 ] && grep -q 'sysroot probe binary declares an ISA above x86-64 baseline' "$last_err"; then
+    pass "build-linux-compiler-release baseline probe rejects a v3 requirement (exit 2)"
+else
+    bad "build-linux-compiler-release baseline probe v3 rejection (rc=$_pr_rc, err=$(cat "$last_err"))"
+fi
+for _pr_target in linux-x86_64 linux-x86_64-baseline; do
+    case $_pr_target in
+        linux-x86_64) _pr_isa=x86-64-v3 ;;
+        linux-x86_64-baseline) _pr_isa=x86-64-baseline ;;
+    esac
+    for flag in -n -d -V; do
+        _pr_rc=0
+        env PATH="$blcr_dir/bin:$PATH" STUB_READELF_ISA="$_pr_isa" STUB_READELF_FAIL="$flag" \
+            sh "$blcr_dir/run.sh" "$blcr_dir/w" "$_pr_target" >"$last_out" 2>"$last_err" || _pr_rc=$?
+        if [ "$_pr_rc" -eq 2 ] && grep -q "readelf $flag failed on sysroot probe binary" "$last_err"; then
+            pass "build-linux-compiler-release $_pr_target fails closed (exit 2) when readelf $flag fails"
+        else
+            bad "build-linux-compiler-release $_pr_target readelf $flag failure (rc=$_pr_rc, err=$(cat "$last_err"))"
+        fi
+    done
 done
 _pr_rc=0
 env PATH="$blcr_dir/bin:$PATH" STUB_READELF_RELR=1 sh "$blcr_dir/run.sh" "$blcr_dir/w" >"$last_out" 2>"$last_err" || _pr_rc=$?

@@ -1,0 +1,63 @@
+name: Linux x86-64 baseline
+
+on:
+  push:
+    branches: [compat]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compiler:
+    if: github.ref == 'refs/heads/compat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Test release controls
+        run: sh tools/stage-compiler-share-test.sh
+      - name: Prepare pinned seed and AlmaLinux 8 sysroot
+        env:
+          BLOOD_RELEASE_REPO: anomalyco/blood
+        run: |
+          mkdir "$RUNNER_TEMP/compat"
+          export RUNNER_TEMP="$RUNNER_TEMP/compat"
+          .github/release/seed.sh linux-x86_64
+          tools/prepare-almalinux8-sysroot.sh "$RUNNER_TEMP/sysroot"
+      - name: Build and validate the baseline archive
+        env:
+          BUILDER: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/workspace:ro" -v "$RUNNER_TEMP/compat:/scratch" \
+            -e BLOOD_JOBS=2 -e BLOOD_RELEASE_LTO=thin -e DEBIAN_FRONTEND=noninteractive \
+            "$BUILDER" sh -eu -c '
+              apt-get update -qq
+              apt-get install -yqq --no-install-recommends clang lld llvm libclang-rt-dev binutils file gzip tar coreutils ca-certificates qemu-user
+              sh /workspace/tools/build-linux-compiler-release.sh --target linux-x86_64-baseline \
+                /scratch/seed/blood /scratch/sysroot /scratch/dist
+              cd /scratch/dist
+              sha256sum -c SHA256SUMS.txt
+              mkdir /scratch/package
+              tar -xzf blood-*-linux-x86_64-baseline.tar.gz -C /scratch/package
+              cd /scratch
+              export BLOOD_CPU=generic BLOOD_TOOLCHAIN=local
+              cpu=IvyBridge,-rdrand,-aes
+              qemu-x86_64 -cpu "$cpu" /scratch/package/blood-dev --version
+              qemu-x86_64 -cpu "$cpu" /scratch/package/blood new hello
+              cd hello
+              qemu-x86_64 -cpu "$cpu" /scratch/package/blood build hello.main -o hello
+              result=$(qemu-x86_64 -cpu "$cpu" ./hello)
+              test "$result" = "hello from hello"
+              printf "%s: %s\n" "$cpu" "$result"
+            '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blood-linux-x86_64-baseline
+          path: |
+            ${{ runner.temp }}/compat/dist/blood-*-linux-x86_64-baseline.tar.gz
+            ${{ runner.temp }}/compat/dist/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error

@@ -47,9 +47,9 @@ archive=$(CDPATH='' cd "$(dirname "$archive")" && pwd)/$(basename "$archive") ||
 if [ -z "$want" ]; then
     base=$(basename "$archive")
     case $base in
-        blood-*-linux-x86_64.tar.gz)
+        blood-*-linux-x86_64.tar.gz | blood-*-linux-x86_64-baseline.tar.gz)
             want=${base#blood-}
-            want=${want%-linux-x86_64.tar.gz}
+            want=${want%-linux-x86_64*.tar.gz}
             [ -n "$want" ] || die "cannot infer version from empty version in '$base'; pass [expected-version]"
             ;;
         blood-*-linux-arm64.tar.gz)
